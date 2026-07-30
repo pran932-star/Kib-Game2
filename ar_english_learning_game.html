@@ -1,0 +1,752 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>AR English Sentence Builder</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- MediaPipe Hands & Camera Utils -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;600;700&display=swap');
+        body {
+            font-family: 'Prompt', sans-serif;
+            margin: 0;
+            overflow: hidden;
+            background-color: #111827; /* Fallback background */
+            touch-action: none; /* Prevent scrolling on mobile fallback */
+        }
+        
+        /* Glassmorphism utility classes */
+        .glass {
+            background: rgba(255, 255, 255, 0.15);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.3);
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
+        }
+
+        .glass-btn {
+            background: linear-gradient(135deg, rgba(74, 222, 128, 0.8), rgba(22, 163, 74, 0.8));
+            box-shadow: 0 4px 15px rgba(22, 163, 74, 0.4);
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+        .glass-btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 6px 20px rgba(22, 163, 74, 0.6);
+        }
+
+        /* Canvas needs to sit on top of everything but under specific UI */
+        #gameCanvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 10;
+            width: 100%;
+            height: 100%;
+        }
+        #videoElement {
+            display: none; /* We draw video directly on canvas for better control */
+        }
+    </style>
+</head>
+<body class="w-screen h-screen relative select-none">
+
+    <!-- Video Element (Hidden, used as source for canvas) -->
+    <video id="videoElement" autoplay playsinline></video>
+
+    <!-- Main Game Canvas -->
+    <canvas id="gameCanvas"></canvas>
+
+    <!-- Overlay: Loading & Warning AI -->
+    <div id="aiWarning" class="absolute top-4 left-1/2 transform -translate-x-1/2 z-20 glass px-6 py-2 rounded-full text-white font-semibold flex items-center gap-2 hidden transition-opacity duration-300">
+        <svg class="animate-spin h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+        </svg>
+        กำลังหามือของคุณ... (ใช้เมาส์/สัมผัสแทนได้)
+    </div>
+
+    <!-- HUD (Heads Up Display) -->
+    <div id="hud" class="absolute top-0 left-0 w-full p-4 z-20 flex justify-between items-start pointer-events-none hidden">
+        <div class="glass px-6 py-3 rounded-2xl pointer-events-auto">
+            <h2 class="text-white text-sm opacity-80">โจทย์ปัจจุบัน</h2>
+            <p id="promptText" class="text-white text-2xl font-bold text-shadow">...</p>
+        </div>
+        <div class="glass px-6 py-3 rounded-2xl pointer-events-auto text-right">
+            <h2 class="text-white text-sm opacity-80">คะแนน</h2>
+            <p id="scoreText" class="text-green-400 text-3xl font-bold drop-shadow-md">0</p>
+        </div>
+    </div>
+
+    <!-- Start Screen -->
+    <div id="startScreen" class="absolute inset-0 z-50 bg-gray-900/80 backdrop-blur-sm flex flex-col items-center justify-center">
+        <div class="glass p-10 rounded-3xl text-center max-w-lg w-[90%]">
+            <div class="text-6xl mb-4">🎓✨</div>
+            <h1 class="text-4xl font-bold text-white mb-2">AR English Builder</h1>
+            <p class="text-gray-200 mb-8">เกมเรียงประโยคภาษาอังกฤษด้วยเทคโนโลยี AR</p>
+            
+            <div class="text-left text-sm text-gray-300 mb-8 space-y-2 bg-black/20 p-4 rounded-xl">
+                <p>🖐️ <b>วิธีเล่น:</b></p>
+                <p>1. เปิดกล้องเว็บแคม</p>
+                <p>2. ใช้ <b>นิ้วชี้และนิ้วโป้งจีบเข้าหากัน</b> เพื่อหยิบคำศัพท์</p>
+                <p>3. ลากไปวางในช่องว่างให้ถูกต้อง</p>
+                <p class="text-yellow-300 mt-2 text-xs">* หากกล้องใช้งานไม่ได้ สามารถใช้เมาส์คลิกลากแทนได้</p>
+            </div>
+
+            <button id="initBtn" class="glass-btn text-white font-bold text-xl py-4 px-10 rounded-full w-full">
+                เข้าสู่เกม (Start)
+            </button>
+        </div>
+    </div>
+
+    <!-- Game Over Screen -->
+    <div id="gameOverScreen" class="absolute inset-0 z-50 bg-green-900/90 backdrop-blur-md flex flex-col items-center justify-center hidden">
+        <div class="glass p-12 rounded-3xl text-center shadow-2xl border border-green-400/50">
+            <div class="text-8xl mb-6 animate-bounce">🏆</div>
+            <h1 class="text-5xl font-bold text-white mb-4 drop-shadow-lg">All Clear!</h1>
+            <p class="text-green-200 text-2xl mb-2">เก่งมาก! คุณผ่านทุกด่านแล้ว</p>
+            <p id="finalScore" class="text-white text-3xl font-bold mb-8">คะแนนรวม: 300</p>
+            <button onclick="location.reload()" class="bg-white text-green-700 hover:bg-gray-100 font-bold text-xl py-3 px-8 rounded-full shadow-lg transition">
+                เล่นอีกครั้ง
+            </button>
+        </div>
+    </div>
+
+    <script>
+        // --- Configurations & Data ---
+        const levelData = [
+            { prompt: "ฉัน รัก สุนัข", words: [ {en:"I", em:"🧑"}, {en:"love", em:"❤️"}, {en:"dogs", em:"🐶"} ] },
+            { prompt: "แมว ตัวนั้น น่ารัก", words: [ {en:"The", em:"👉"}, {en:"cat", em:"🐱"}, {en:"is", em:"="}, {en:"cute", em:"✨"} ] },
+            { prompt: "นก บิน อยู่ใน ท้องฟ้า", words: [ {en:"Birds", em:"🐦"}, {en:"fly", em:"💨"}, {en:"in", em:"📦"}, {en:"sky", em:"☁️"} ] }
+        ];
+
+        // System States
+        let gameState = 'START'; // START, LOADING, INSTRUCT, PLAYING, GAMEOVER
+        let currentLevelIndex = 0;
+        let score = 0;
+        
+        // Canvas & Context
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const videoElement = document.getElementById('videoElement');
+        
+        // Game Objects
+        let words = [];
+        let slots = [];
+        let instructButton = null; // Canvas button
+        
+        // Input States
+        let pointer = { x: 0, y: 0, isDown: false, state: 'NORMAL' }; // state: NORMAL, HOVER, MISS, GRAB
+        let mouseData = { x: 0, y: 0, isDown: false };
+        let handData = null; // Latest landmarks from MediaPipe
+        let draggedItem = null;
+        let dragOffset = { x: 0, y: 0 };
+        let lastPinchState = false;
+
+        // UI Elements
+        const startScreen = document.getElementById('startScreen');
+        const hud = document.getElementById('hud');
+        const promptText = document.getElementById('promptText');
+        const scoreText = document.getElementById('scoreText');
+        const aiWarning = document.getElementById('aiWarning');
+        const gameOverScreen = document.getElementById('gameOverScreen');
+        const initBtn = document.getElementById('initBtn');
+
+        // --- Resize Handler ---
+        function resizeCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            if(gameState === 'INSTRUCT' || gameState === 'PLAYING') {
+                repositionElements();
+            }
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        // --- Classes for Game Objects ---
+        class WordCard {
+            constructor(text, emoji, targetIndex) {
+                this.text = text;
+                this.emoji = emoji;
+                this.targetIndex = targetIndex;
+                this.width = 120;
+                this.height = 140;
+                this.x = Math.random() * (canvas.width - this.width - 100) + 50;
+                this.y = Math.random() * (canvas.height/2 - this.height - 50) + 50;
+                this.isPlaced = false;
+                this.currentSlot = -1;
+                
+                // Responsive size adjustment
+                if(canvas.width < 600) {
+                    this.width = 80;
+                    this.height = 100;
+                }
+            }
+
+            draw(ctx) {
+                ctx.save();
+                // 2.5D Glassmorphism effect via Canvas
+                ctx.shadowColor = 'rgba(0, 0, 0, 0.3)';
+                ctx.shadowBlur = this.isPlaced ? 5 : 15;
+                ctx.shadowOffsetY = this.isPlaced ? 2 : 8;
+                
+                // Base background
+                ctx.fillStyle = this.isPlaced ? 'rgba(220, 255, 220, 0.9)' : 'rgba(255, 255, 255, 0.85)';
+                ctx.strokeStyle = this.isPlaced ? '#4ade80' : 'rgba(255, 255, 255, 1)';
+                ctx.lineWidth = 2;
+                
+                // Draw rounded rectangle
+                ctx.beginPath();
+                ctx.roundRect(this.x, this.y, this.width, this.height, 16);
+                ctx.fill();
+                ctx.stroke();
+
+                // Draw Emoji
+                ctx.shadowColor = 'transparent'; // Reset shadow for text/emoji
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                const emojiSize = this.width * 0.4;
+                ctx.font = `${emojiSize}px Arial`;
+                ctx.fillText(this.emoji, this.x + this.width/2, this.y + this.height/2 - 15);
+
+                // Draw Text
+                ctx.fillStyle = '#1f2937'; // gray-800
+                const fontSize = this.width * 0.18;
+                ctx.font = `bold ${fontSize}px Prompt`;
+                ctx.fillText(this.text, this.x + this.width/2, this.y + this.height - 25);
+                
+                ctx.restore();
+            }
+
+            contains(px, py) {
+                return px >= this.x && px <= this.x + this.width &&
+                       py >= this.y && py <= this.y + this.height;
+            }
+        }
+
+        class Slot {
+            constructor(x, y, w, h, expectedText) {
+                this.x = x;
+                this.y = y;
+                this.width = w;
+                this.height = h;
+                this.expectedText = expectedText;
+                this.isFilled = false;
+            }
+
+            draw(ctx) {
+                ctx.save();
+                ctx.setLineDash([8, 8]);
+                ctx.strokeStyle = this.isFilled ? '#4ade80' : 'rgba(255,255,255,0.5)';
+                ctx.lineWidth = 3;
+                ctx.fillStyle = this.isFilled ? 'rgba(74, 222, 128, 0.1)' : 'rgba(0,0,0,0.2)';
+                
+                ctx.beginPath();
+                ctx.roundRect(this.x, this.y, this.width, this.height, 16);
+                ctx.fill();
+                ctx.stroke();
+                
+                // Optional: Helper text if empty
+                if(!this.isFilled) {
+                    ctx.fillStyle = 'rgba(255,255,255,0.3)';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.font = '16px Prompt';
+                    ctx.fillText("วางที่นี่", this.x + this.width/2, this.y + this.height/2);
+                }
+                
+                ctx.restore();
+            }
+        }
+
+        class CanvasButton {
+            constructor(x, y, w, h, text) {
+                this.x = x;
+                this.y = y;
+                this.width = w;
+                this.height = h;
+                this.text = text;
+                this.isHovered = false;
+                this.scale = 1;
+            }
+
+            draw(ctx) {
+                ctx.save();
+                
+                // Animation logic
+                const targetScale = this.isHovered ? 1.05 : 1;
+                this.scale += (targetScale - this.scale) * 0.2;
+                
+                // Center transform for scaling
+                const cx = this.x + this.width/2;
+                const cy = this.y + this.height/2;
+                ctx.translate(cx, cy);
+                ctx.scale(this.scale, this.scale);
+                ctx.translate(-cx, -cy);
+
+                // Button Body
+                ctx.shadowColor = 'rgba(22, 163, 74, 0.6)';
+                ctx.shadowBlur = 20;
+                ctx.shadowOffsetY = 5;
+                
+                const gradient = ctx.createLinearGradient(this.x, this.y, this.x, this.y + this.height);
+                gradient.addColorStop(0, '#4ade80');
+                gradient.addColorStop(1, '#16a34a');
+                
+                ctx.fillStyle = gradient;
+                ctx.beginPath();
+                ctx.roundRect(this.x, this.y, this.width, this.height, 30);
+                ctx.fill();
+                
+                // White Border
+                ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+
+                // Text
+                ctx.shadowColor = 'transparent';
+                ctx.fillStyle = 'white';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.font = 'bold 32px Prompt';
+                ctx.fillText(this.text, cx, cy);
+                
+                ctx.restore();
+            }
+
+            contains(px, py) {
+                return px >= this.x && px <= this.x + this.width &&
+                       py >= this.y && py <= this.y + this.height;
+            }
+        }
+
+        // --- MediaPipe Initialization ---
+        const hands = new Hands({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+        }});
+        
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7,
+            minTrackingConfidence: 0.7
+        });
+
+        hands.onResults((results) => {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                handData = results.multiHandLandmarks[0];
+            } else {
+                handData = null;
+            }
+        });
+
+        let camera;
+        async function startCamera() {
+            try {
+                camera = new Camera(videoElement, {
+                    onFrame: async () => {
+                        await hands.send({image: videoElement});
+                    },
+                    width: 1280,
+                    height: 720,
+                    facingMode: 'user'
+                });
+                await camera.start();
+                return true;
+            } catch (e) {
+                console.error("Camera access denied or failed", e);
+                return false;
+            }
+        }
+
+        // --- Input Handling (Mouse/Touch Fallback) ---
+        function updateMousePos(e) {
+            let clientX, clientY;
+            if(e.touches) {
+                clientX = e.touches[0].clientX;
+                clientY = e.touches[0].clientY;
+            } else {
+                clientX = e.clientX;
+                clientY = e.clientY;
+            }
+            const rect = canvas.getBoundingClientRect();
+            mouseData.x = clientX - rect.left;
+            mouseData.y = clientY - rect.top;
+        }
+
+        canvas.addEventListener('mousedown', (e) => { updateMousePos(e); mouseData.isDown = true; });
+        canvas.addEventListener('mousemove', updateMousePos);
+        canvas.addEventListener('mouseup', () => { mouseData.isDown = false; });
+        
+        canvas.addEventListener('touchstart', (e) => { updateMousePos(e); mouseData.isDown = true; }, {passive: false});
+        canvas.addEventListener('touchmove', (e) => { e.preventDefault(); updateMousePos(e); }, {passive: false});
+        canvas.addEventListener('touchend', () => { mouseData.isDown = false; });
+
+        initBtn.addEventListener('click', async () => {
+            startScreen.classList.add('hidden');
+            aiWarning.classList.remove('hidden');
+            aiWarning.innerHTML = "กำลังเตรียมกล้องและ AI...";
+            gameState = 'LOADING';
+            
+            // Start rendering loop immediately to show feedback
+            requestAnimationFrame(drawLoop);
+
+            const camStarted = await startCamera();
+            if(!camStarted) {
+                aiWarning.innerHTML = "ไม่พบกล้อง! ใช้เมาส์หรือสัมผัสเพื่อเล่นแทน";
+            }
+            
+            // Small delay to ensure models load
+            setTimeout(() => {
+                setupInstructScreen();
+            }, 1500);
+        });
+
+        function setupInstructScreen() {
+            gameState = 'INSTRUCT';
+            hud.classList.add('hidden');
+            let bw = Math.min(300, canvas.width * 0.8);
+            let bh = 80;
+            instructButton = new CanvasButton(canvas.width/2 - bw/2, canvas.height/2 - bh/2, bw, bh, "เริ่มเกม!");
+        }
+
+        function loadLevel(levelIndex) {
+            gameState = 'PLAYING';
+            hud.classList.remove('hidden');
+            instructButton = null;
+            
+            const level = levelData[levelIndex];
+            promptText.innerText = level.prompt;
+            
+            words = [];
+            slots = [];
+            
+            // Determine dimensions
+            let cardW = canvas.width < 600 ? 80 : 120;
+            let cardH = canvas.width < 600 ? 100 : 140;
+            let gap = 20;
+            let totalWidth = (level.words.length * cardW) + ((level.words.length - 1) * gap);
+            let startX = canvas.width/2 - totalWidth/2;
+            let slotY = canvas.height - cardH - 40;
+
+            // Create Slots & Words
+            level.words.forEach((wData, i) => {
+                // Slots strictly at bottom
+                slots.push(new Slot(startX + i * (cardW + gap), slotY, cardW, cardH, wData.en));
+                
+                // Words scattered at top/middle
+                let word = new WordCard(wData.en, wData.em, i);
+                word.width = cardW;
+                word.height = cardH;
+                word.x = Math.random() * (canvas.width - cardW - 40) + 20;
+                word.y = Math.random() * (canvas.height/2 - cardH) + 80; // Keep away from HUD and Slots
+                words.push(word);
+            });
+        }
+
+        function repositionElements() {
+             if(gameState === 'INSTRUCT' && instructButton) {
+                let bw = Math.min(300, canvas.width * 0.8);
+                instructButton.x = canvas.width/2 - bw/2;
+                instructButton.y = canvas.height/2 - instructButton.height/2;
+                instructButton.width = bw;
+             }
+             // For Playing state, slots repositioning could be added here if needed, 
+             // but for simplicity, they load correctly on next level.
+        }
+
+        function updateLogic() {
+            // 1. Determine Pointer Source (AI Hand or Mouse)
+            let isPinching = false;
+            
+            if (handData) {
+                aiWarning.classList.add('opacity-0'); // Hide warning smoothly
+                
+                // Index Finger Tip (Landmark 8)
+                const indexTip = handData[8];
+                const thumbTip = handData[4];
+
+                // CRITICAL AR FIX: Prevent Mirrored interaction.
+                // MediaPipe gives normalized X. Since user faces camera, moving right hand physically right 
+                // lowers the X value on camera. To map to visual screen naturally, we flip X.
+                pointer.x = (1 - indexTip.x) * canvas.width;
+                pointer.y = indexTip.y * canvas.height;
+
+                // Pinch Detection (Pythagorean Theorem)
+                const tX = (1 - thumbTip.x) * canvas.width;
+                const tY = thumbTip.y * canvas.height;
+                const dx = pointer.x - tX;
+                const dy = pointer.y - tY;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+                
+                isPinching = dist < 50; // Threshold for pinch
+
+            } else {
+                if(gameState !== 'START' && gameState !== 'LOADING') {
+                    aiWarning.classList.remove('opacity-0');
+                    aiWarning.classList.remove('hidden');
+                    aiWarning.innerHTML = "ไม่พบมือ (ใช้เมาส์คลิกลากแทนได้)";
+                }
+                
+                // Fallback to Mouse/Touch
+                pointer.x = mouseData.x;
+                pointer.y = mouseData.y;
+                isPinching = mouseData.isDown;
+            }
+
+            pointer.isDown = isPinching;
+
+            // 2. Interaction Logic based on State
+            if (gameState === 'INSTRUCT' && instructButton) {
+                instructButton.isHovered = instructButton.contains(pointer.x, pointer.y);
+                pointer.state = instructButton.isHovered ? 'HOVER' : 'NORMAL';
+                
+                // Click detection (Pinch start / Mouse down)
+                if (isPinching && !lastPinchState && instructButton.isHovered) {
+                    loadLevel(currentLevelIndex);
+                    pointer.state = 'GRAB';
+                }
+            } 
+            else if (gameState === 'PLAYING') {
+                handleDragAndDrop();
+                checkWinCondition();
+            }
+
+            lastPinchState = isPinching;
+        }
+
+        function handleDragAndDrop() {
+            pointer.state = 'NORMAL';
+            let hoveredWord = null;
+
+            // Find hovered word (top-most first, loop backwards)
+            for (let i = words.length - 1; i >= 0; i--) {
+                if (words[i].contains(pointer.x, pointer.y) && !words[i].isPlaced) {
+                    hoveredWord = words[i];
+                    break;
+                }
+            }
+
+            if (hoveredWord && !draggedItem) {
+                pointer.state = 'HOVER';
+            }
+
+            // Grab (Action Start)
+            if (pointer.isDown && !lastPinchState) {
+                if (hoveredWord) {
+                    draggedItem = hoveredWord;
+                    dragOffset.x = pointer.x - draggedItem.x;
+                    dragOffset.y = pointer.y - draggedItem.y;
+                    
+                    // Bring to front
+                    words = words.filter(w => w !== draggedItem);
+                    words.push(draggedItem);
+                } else {
+                    pointer.state = 'MISS'; // Pinched empty space
+                }
+            }
+
+            // Dragging (Action Ongoing)
+            if (pointer.isDown && draggedItem) {
+                pointer.state = 'GRAB';
+                draggedItem.x = pointer.x - dragOffset.x;
+                draggedItem.y = pointer.y - dragOffset.y;
+            }
+
+            // Drop (Action End)
+            if (!pointer.isDown && lastPinchState && draggedItem) {
+                // Check intersection with specific slots
+                let droppedInSlot = false;
+                for (let i = 0; i < slots.length; i++) {
+                    const s = slots[i];
+                    // Simple center point collision
+                    const cx = draggedItem.x + draggedItem.width/2;
+                    const cy = draggedItem.y + draggedItem.height/2;
+                    
+                    if (cx > s.x && cx < s.x + s.width && cy > s.y && cy < s.y + s.height) {
+                        // Check if correct word for this slot
+                        if (draggedItem.text === s.expectedText) {
+                            draggedItem.x = s.x;
+                            draggedItem.y = s.y;
+                            draggedItem.isPlaced = true;
+                            s.isFilled = true;
+                            droppedInSlot = true;
+                        }
+                        break;
+                    }
+                }
+                
+                draggedItem = null;
+            }
+        }
+
+        function checkWinCondition() {
+            if (slots.length > 0 && slots.every(s => s.isFilled)) {
+                // Level complete
+                gameState = 'WAITING'; // Temp state to pause logic
+                score += 100;
+                scoreText.innerText = score;
+                
+                setTimeout(() => {
+                    currentLevelIndex++;
+                    if (currentLevelIndex < levelData.length) {
+                        loadLevel(currentLevelIndex);
+                    } else {
+                        // Game Over
+                        gameState = 'GAMEOVER';
+                        hud.classList.add('hidden');
+                        document.getElementById('finalScore').innerText = `คะแนนรวม: ${score}`;
+                        gameOverScreen.classList.remove('hidden');
+                    }
+                }, 1500); // 1.5s delay before next level
+            }
+        }
+
+        function drawHandAndCursor() {
+            // Draw Hand Skeleton if data exists
+            if (handData) {
+                ctx.save();
+                // We must flip the context horizontally to draw MediaPipe points correctly over the mirrored video
+                // BUT, since we already mapped pointer.x to (1-x)*width, we can just draw normally.
+                // However, drawing the full skeleton manually with flipped coords is better.
+                ctx.strokeStyle = 'rgba(0, 255, 255, 0.5)';
+                ctx.lineWidth = 2;
+                
+                // Draw Connections (Simplified)
+                const connections = HAND_CONNECTIONS; // Provided by drawing_utils
+                ctx.beginPath();
+                for (let i = 0; i < connections.length; i++) {
+                    const p1 = handData[connections[i][0]];
+                    const p2 = handData[connections[i][1]];
+                    ctx.moveTo((1 - p1.x) * canvas.width, p1.y * canvas.height);
+                    ctx.lineTo((1 - p2.x) * canvas.width, p2.y * canvas.height);
+                }
+                ctx.stroke();
+                
+                // Draw Landmarks
+                ctx.fillStyle = 'rgba(0, 255, 255, 0.8)';
+                for (let i = 0; i < handData.length; i++) {
+                    const lm = handData[i];
+                    ctx.beginPath();
+                    ctx.arc((1 - lm.x) * canvas.width, lm.y * canvas.height, 4, 0, 2*Math.PI);
+                    ctx.fill();
+                }
+                ctx.restore();
+            }
+
+            // Draw Feedback Cursor at pointer
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(pointer.x, pointer.y, 25, 0, 2*Math.PI);
+            
+            switch(pointer.state) {
+                case 'NORMAL':
+                    ctx.strokeStyle = '#3b82f6'; // blue-500
+                    ctx.lineWidth = 3;
+                    ctx.stroke();
+                    break;
+                case 'HOVER':
+                    ctx.strokeStyle = '#eab308'; // yellow-500
+                    ctx.lineWidth = 4;
+                    ctx.setLineDash([5, 5]);
+                    ctx.stroke();
+                    break;
+                case 'MISS':
+                    ctx.strokeStyle = '#ef4444'; // red-500
+                    ctx.lineWidth = 4;
+                    ctx.stroke();
+                    // Draw X
+                    ctx.beginPath();
+                    ctx.moveTo(pointer.x - 10, pointer.y - 10); ctx.lineTo(pointer.x + 10, pointer.y + 10);
+                    ctx.moveTo(pointer.x + 10, pointer.y - 10); ctx.lineTo(pointer.x - 10, pointer.y + 10);
+                    ctx.stroke();
+                    break;
+                case 'GRAB':
+                    ctx.fillStyle = 'rgba(34, 197, 94, 0.5)'; // green-500 semi-transparent
+                    ctx.strokeStyle = '#22c55e';
+                    ctx.lineWidth = 3;
+                    ctx.fill();
+                    ctx.stroke();
+                    // Draw Checkmark
+                    ctx.strokeStyle = 'white';
+                    ctx.lineWidth = 4;
+                    ctx.beginPath();
+                    ctx.moveTo(pointer.x - 8, pointer.y + 2);
+                    ctx.lineTo(pointer.x - 2, pointer.y + 8);
+                    ctx.lineTo(pointer.x + 10, pointer.y - 6);
+                    ctx.stroke();
+                    break;
+            }
+            ctx.restore();
+        }
+
+        // Main Animation Loop independent of MediaPipe onResults
+        function drawLoop() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // 1. Draw Video Background
+            if (videoElement.readyState === videoElement.HAVE_ENOUGH_DATA) {
+                ctx.save();
+                // Mirror video drawing horizontally
+                ctx.translate(canvas.width, 0);
+                ctx.scale(-1, 1);
+                // Cover object-fit calculation
+                const vRatio = videoElement.videoWidth / videoElement.videoHeight;
+                const cRatio = canvas.width / canvas.height;
+                let dw, dh, dx, dy;
+                
+                if(cRatio > vRatio) {
+                    dw = canvas.width;
+                    dh = canvas.width / vRatio;
+                    dx = 0;
+                    dy = (canvas.height - dh) / 2;
+                } else {
+                    dw = canvas.height * vRatio;
+                    dh = canvas.height;
+                    dx = (canvas.width - dw) / 2;
+                    dy = 0;
+                }
+                ctx.drawImage(videoElement, dx, dy, dw, dh);
+                ctx.restore();
+                
+                // Apply subtle dark overlay for better UI contrast
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+            } else if (gameState !== 'START') {
+                 // Fallback background while camera loads
+                 ctx.fillStyle = '#1e293b';
+                 ctx.fillRect(0, 0, canvas.width, canvas.height);
+            }
+
+            // 2. Update Logic
+            if(gameState === 'INSTRUCT' || gameState === 'PLAYING') {
+                updateLogic();
+            }
+
+            // 3. Draw Game Elements
+            if (gameState === 'INSTRUCT' && instructButton) {
+                instructButton.draw(ctx);
+            } 
+            else if (gameState === 'PLAYING' || gameState === 'WAITING') {
+                slots.forEach(s => s.draw(ctx));
+                words.forEach(w => w.draw(ctx));
+            }
+
+            // 4. Draw Cursor/Hand feedback (Only if not in START or GAMEOVER)
+            if (gameState !== 'START' && gameState !== 'GAMEOVER') {
+                drawHandAndCursor();
+            }
+
+            requestAnimationFrame(drawLoop);
+        }
+
+    </script>
+</body>
+</html>
